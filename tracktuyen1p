@@ -126,5 +126,5 @@ end
 -- Chạy vòng lặp 15 giây
 while true do
     SendTrackingUpdate()
-    task.wait(45)
+    task.wait(30)
 end
