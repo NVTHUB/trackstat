@@ -11,6 +11,9 @@ local NOTE_ID = "Pc"
 local ItemDB = require(RS:FindFirstChild("ItemDB", true))
 local ClientData = require(RS:FindFirstChild("ClientData", true))
 
+-- Khởi tạo bảng lưu lịch sử potion để tính Potion Per Min
+local potionHistory = {}
+
 local function GetMetadata(kind, category)
     local info = { name = kind, assetId = "N/A" }
     if ItemDB and ItemDB[category] and ItemDB[category][kind] then
@@ -36,17 +39,33 @@ local function SendTrackingUpdate()
         end
     end
 
-    local pets_inventory_table = {} -- Bảng trung gian để gộp amount
-    local search_names_list = {}    -- Danh sách cho pets_search
+    -- LOGIC TÍNH POTION PER MIN (Số lượng kiếm được trong 60 giây qua)
+    local now = os.time()
+    table.insert(potionHistory, {time = now, count = current_potion})
+
+    -- Xóa các bản ghi cũ hơn 60 giây
+    for i = #potionHistory, 1, -1 do
+        if now - potionHistory[i].time > 60 then
+            table.remove(potionHistory, i)
+        end
+    end
+
+    -- Tính chênh lệch giữa bản ghi mới nhất và cũ nhất trong vòng 1 phút
+    local calculated_ppm = 0
+    if #potionHistory > 1 then
+        calculated_ppm = current_potion - potionHistory[1].count
+    end
+    if calculated_ppm < 0 then calculated_ppm = 0 end -- Tránh số âm nếu dùng potion
+
+    local pets_inventory_table = {} 
+    local search_names_list = {}    
     local total_pets_count = 0
 
-    -- Hàm xử lý để đảm bảo cấu trúc JSON gửi đi đúng từng chữ
     local function AddItem(kind, category, props)
         local meta = GetMetadata(kind, category)
         local is_neon = (props and props.neon) and true or false
         local is_mega = (props and props.mega_neon) and true or false
         
-        -- A. Xử lý cho pets_search (Danh sách 1)
         local s_name = meta.name
         if is_mega then s_name = s_name .. " (Mega Neon)"
         elseif is_neon then s_name = s_name .. " (Neon)" end
@@ -55,14 +74,11 @@ local function SendTrackingUpdate()
             table.insert(search_names_list, s_name)
         end
 
-        -- B. Xử lý cho pets (Danh sách 2 - Cấu trúc bạn yêu cầu)
-        -- Tạo key để gộp những con giống hệt nhau về loại và trạng thái (Neon/Mega)
         local group_key = meta.name .. "_" .. tostring(is_neon) .. "_" .. tostring(is_mega)
         
         if pets_inventory_table[group_key] then
             pets_inventory_table[group_key].amount = pets_inventory_table[group_key].amount + 1
         else
-            -- ĐÂY LÀ ĐOẠN TẠO RA CẤU TRÚC BẠN CẦN
             pets_inventory_table[group_key] = {
                 ["neon"] = is_neon,
                 ["amount"] = 1,
@@ -74,27 +90,23 @@ local function SendTrackingUpdate()
         total_pets_count = total_pets_count + 1
     end
 
-    -- Quét Pet
     if data.inventory and data.inventory.pets then
         for _, p in pairs(data.inventory.pets) do
             AddItem(p.kind, "pets", p.properties)
         end
     end
 
-    -- Quét Gift (Đưa vào danh sách pets, coi như pet thường)
     if data.inventory and data.inventory.gifts then
         for _, g in pairs(data.inventory.gifts) do
-            AddItem(g.kind, "gifts", nil) -- Gift thì neon/mega luôn là false
+            AddItem(g.kind, "gifts", nil) 
         end
     end
 
-    -- Chuyển đổi bảng gộp nhóm sang Mảng (Array) để Encode JSON
     local final_pets_array = {}
     for _, pet_data in pairs(pets_inventory_table) do
         table.insert(final_pets_array, pet_data)
     end
 
-    -- Đóng gói Payload
     local Payload = {
         ["discord_id"] = DISCORD_ID,
         ["total_list_pet"] = total_pets_count,
@@ -105,12 +117,11 @@ local function SendTrackingUpdate()
         ["Potion"] = current_potion,
         ["event_currency"] = current_event,
         ["pets_search"] = table.concat(search_names_list, ","),
-        ["potion_per_min"] = 0,
+        ["potion_per_min"] = calculated_ppm, -- Đã thay đổi từ 0 sang giá trị thực tế
         ["note"] = NOTE_ID,
-        ["pets"] = final_pets_array -- Chứa các object có amount, item_name, asset_id...
+        ["pets"] = final_pets_array 
     }
 
-    -- Gửi HTTP POST
     local success, res = pcall(function()
         return request({
             Url = API_URL,
@@ -120,10 +131,9 @@ local function SendTrackingUpdate()
         })
     end)
     
-    if success then print("✅ Data Sent Successfully") end
+    if success then print("✅ Data Sent Successfully | PPM: " .. calculated_ppm) end
 end
 
--- Chạy vòng lặp 15 giây
 while true do
     SendTrackingUpdate()
     task.wait(20)
