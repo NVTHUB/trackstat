@@ -11,14 +11,15 @@ local NOTE_ID = "Pc"
 local ItemDB = require(RS:FindFirstChild("ItemDB", true))
 local ClientData = require(RS:FindFirstChild("ClientData", true))
 
--- Khởi tạo bảng lưu lịch sử potion để tính Potion Per Min
 local potionHistory = {}
 
 local function GetMetadata(kind, category)
-    local info = { name = kind, assetId = "N/A" }
+    -- Mặc định rarity là "common" nếu không tìm thấy trong DB
+    local info = { name = kind, assetId = "N/A", rarity = "common" }
     if ItemDB and ItemDB[category] and ItemDB[category][kind] then
         local data = ItemDB[category][kind]
         info.name = data.name or info.name
+        info.rarity = data.rarity or "common" -- Lấy rarity cho cả Pet và Gift
         local rawImg = data.image or data.icon or ""
         info.assetId = rawImg:match("%d+") or "N/A"
     end
@@ -39,23 +40,17 @@ local function SendTrackingUpdate()
         end
     end
 
-    -- LOGIC TÍNH POTION PER MIN (Số lượng kiếm được trong 60 giây qua)
     local now = os.time()
     table.insert(potionHistory, {time = now, count = current_potion})
-
-    -- Xóa các bản ghi cũ hơn 60 giây
     for i = #potionHistory, 1, -1 do
-        if now - potionHistory[i].time > 60 then
-            table.remove(potionHistory, i)
-        end
+        if now - potionHistory[i].time > 60 then table.remove(potionHistory, i) end
     end
 
-    -- Tính chênh lệch giữa bản ghi mới nhất và cũ nhất trong vòng 1 phút
     local calculated_ppm = 0
     if #potionHistory > 1 then
         calculated_ppm = current_potion - potionHistory[1].count
     end
-    if calculated_ppm < 0 then calculated_ppm = 0 end -- Tránh số âm nếu dùng potion
+    if calculated_ppm < 0 then calculated_ppm = 0 end 
 
     local pets_inventory_table = {} 
     local search_names_list = {}    
@@ -80,9 +75,10 @@ local function SendTrackingUpdate()
             pets_inventory_table[group_key].amount = pets_inventory_table[group_key].amount + 1
         else
             pets_inventory_table[group_key] = {
-                ["neon"] = is_neon,
+                ["rarity"] = meta.rarity, -- Áp dụng cho cả Pet và Gift
                 ["amount"] = 1,
                 ["item_name"] = meta.name,
+                ["neon"] = is_neon,
                 ["asset_id"] = meta.assetId,
                 ["mega_neon"] = is_mega
             }
@@ -90,12 +86,14 @@ local function SendTrackingUpdate()
         total_pets_count = total_pets_count + 1
     end
 
+    -- Quét Pet
     if data.inventory and data.inventory.pets then
         for _, p in pairs(data.inventory.pets) do
             AddItem(p.kind, "pets", p.properties)
         end
     end
 
+    -- Quét Gift (Vẫn giữ nguyên logic cũ: coi gift như pet và thêm vào danh sách)
     if data.inventory and data.inventory.gifts then
         for _, g in pairs(data.inventory.gifts) do
             AddItem(g.kind, "gifts", nil) 
@@ -117,21 +115,19 @@ local function SendTrackingUpdate()
         ["Potion"] = current_potion,
         ["event_currency"] = current_event,
         ["pets_search"] = table.concat(search_names_list, ","),
-        ["potion_per_min"] = calculated_ppm, -- Đã thay đổi từ 0 sang giá trị thực tế
+        ["potion_per_min"] = calculated_ppm,
         ["note"] = NOTE_ID,
         ["pets"] = final_pets_array 
     }
 
-    local success, res = pcall(function()
-        return request({
+    pcall(function()
+        request({
             Url = API_URL,
             Method = "POST",
             Headers = { ["Content-Type"] = "application/json" },
             Body = HttpService:JSONEncode(Payload)
         })
     end)
-    
-    if success then print("✅ Data Sent Successfully | PPM: " .. calculated_ppm) end
 end
 
 while true do
